@@ -6,10 +6,13 @@ export async function onRequest(context) {
     } = context;
 
     const url = new URL(request.url);
-    let fileUrl = 'https://telegra.ph/' + url.pathname + url.search
-    if (url.pathname.length > 39) {
+    const resolved = await resolveImage(env, params.id);
+    const effectiveName = resolved.fileName || params.id;
+    let fileUrl = 'https://telegra.ph/file/' + effectiveName + url.search
+    if (resolved.fileId || effectiveName.length > 39) {
+        const fileId = resolved.fileId || effectiveName.split(".")[0];
         const formdata = new FormData();
-        formdata.append("file_id", url.pathname);
+        formdata.append("file_id", fileId);
 
         const requestOptions = {
             method: "POST",
@@ -18,8 +21,8 @@ export async function onRequest(context) {
         };
         // /file/AgACAgEAAxkDAAMDZt1Gzs4W8dQPWiQJxO5YSH5X-gsAAt-sMRuWNelGOSaEM_9lHHgBAAMCAANtAAM2BA.png
         //get the AgACAgEAAxkDAAMDZt1Gzs4W8dQPWiQJxO5YSH5X-gsAAt-sMRuWNelGOSaEM_9lHHgBAAMCAANtAAM2BA
-        console.log(url.pathname.split(".")[0].split("/")[2])
-        const filePath = await getFilePath(env, url.pathname.split(".")[0].split("/")[2]);
+        console.log(fileId)
+        const filePath = await getFilePath(env, fileId);
         console.log(filePath)
         fileUrl = `https://api.telegram.org/file/bot${env.TG_Bot_Token}/${filePath}`;  
 
@@ -43,16 +46,17 @@ export async function onRequest(context) {
 
         // Fetch KV metadata if available
         if (env.img_url) {
-            const record = await env.img_url.getWithMetadata(params.id);
+            const record = resolved.record || await env.img_url.getWithMetadata(params.id);
             console.log("Record:", record);
 
             // Ensure metadata exists and add default values for missing properties
-            if (record && record.metadata) {
+            if (resolved.metadata || (record && record.metadata)) {
+                const sourceMetadata = resolved.metadata || record.metadata;
                 const metadata = {
-                    ListType: record.metadata.ListType || "None",
-                    Label: record.metadata.Label || "None",
-                    TimeStamp: record.metadata.TimeStamp || Date.now(),
-                    liked: record.metadata.liked !== undefined ? record.metadata.liked : false
+                    ListType: sourceMetadata.ListType || "None",
+                    Label: sourceMetadata.Label || "None",
+                    TimeStamp: sourceMetadata.TimeStamp || Date.now(),
+                    liked: sourceMetadata.liked !== undefined ? sourceMetadata.liked : false
                 };
 
                 // Handle based on ListType and Label
@@ -68,6 +72,8 @@ export async function onRequest(context) {
                 if (env.WhiteList_Mode === "true") {
                     return Response.redirect(`${url.origin}/whitelist-on.html`, 302);
                 }
+
+                return response;
             } else {
                 // If metadata does not exist, initialize it in KV with default values
                 await env.img_url.put(params.id, "", {
@@ -103,6 +109,60 @@ export async function onRequest(context) {
 
     return response;
 
+}
+
+async function resolveImage(env, id) {
+    if (!env.img_url) return { fileName: id, fileId: id.length > 39 ? getTelegramFileId(id) : "", record: null, metadata: null };
+
+    const visited = new Set();
+    let currentName = id;
+    let record = null;
+    let metadata = null;
+    let canonicalMetadata = null;
+
+    for (let i = 0; i < 4; i++) {
+        if (visited.has(currentName)) break;
+        visited.add(currentName);
+
+        record = await env.img_url.getWithMetadata(currentName);
+        if (!record || (!record.metadata && record.value === null)) break;
+
+        metadata = mergeMetadata(metadata, record.metadata);
+        const targetName = record.metadata && (record.metadata.aliasOf || record.metadata.originalName) || record.value;
+        if (!targetName || targetName === currentName) break;
+        currentName = targetName;
+        canonicalMetadata = record.metadata || canonicalMetadata;
+    }
+
+    if (record && record.metadata) {
+        canonicalMetadata = record.metadata;
+    }
+    metadata = mergeSafetyMetadata(metadata, canonicalMetadata);
+    const fileName = (metadata && (metadata.originalName || metadata.aliasOf)) || currentName || id;
+    const fileId = metadata && metadata.telegramFileId ? metadata.telegramFileId : (fileName.length > 39 ? getTelegramFileId(fileName) : "");
+    return { fileName, fileId, record, metadata };
+}
+
+function mergeMetadata(previous, next) {
+    if (!previous) return next || null;
+    if (!next) return previous;
+    return { ...next, ...previous };
+}
+
+function mergeSafetyMetadata(metadata, canonicalMetadata) {
+    if (!metadata || !canonicalMetadata) return metadata || canonicalMetadata || null;
+    return {
+        ...metadata,
+        ListType: canonicalMetadata.ListType || metadata.ListType,
+        Label: canonicalMetadata.Label || metadata.Label,
+        liked: canonicalMetadata.liked !== undefined ? canonicalMetadata.liked : metadata.liked,
+    };
+}
+
+function getTelegramFileId(name) {
+    if (!name) return "";
+    const lastDot = name.lastIndexOf(".");
+    return lastDot > 0 ? name.slice(0, lastDot) : name;
 }
 
 async function getFilePath(env, file_id) {
