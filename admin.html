@@ -80,10 +80,10 @@
             <el-table-column label="preview" prop="preview" align="center">
               <template slot-scope="scope">
                 <video v-if="scope.row.name.indexOf('.mp4')>0" style="width: 100%; height: 180px;" controls>
-                  <source :src="'/file/'+scope.row.name" type="video/mp4">
+                  <source :src="'/file/'+encodeName(scope.row.name)" type="video/mp4">
                 </video>
-                <el-image v-else style="width: 100%; height: 100%;" :src="'/file/'+scope.row.name" :zoom-rate="1.2"
-                  :preview-src-list="['/file/'+scope.row.name]" fit="cover" lazy />
+                <el-image v-else style="width: 100%; height: 100%;" :src="'/file/'+encodeName(scope.row.name)" :zoom-rate="1.2"
+                  :preview-src-list="['/file/'+encodeName(scope.row.name)]" fit="cover" lazy />
 
               </template>
             </el-table-column>
@@ -103,6 +103,7 @@
               </template>
               <template slot-scope="scope">
                 <el-button size="mini" type="primary" @click="handleCopy(scope.$index,scope.row.name)">复制地址</el-button>
+                <el-button size="mini" type="warning" @click="handleRename(scope.$index,scope.row.name)">重命名</el-button>
                 <el-button size="mini" type="primary" @click="handleWhite(scope.$index,scope.row.name)">白名单</el-button>
                 <el-button size="mini" type="info" @click="handleBlock(scope.$index,scope.row.name)">黑名单</el-button>
                 <el-button size="mini" type="danger" @click="handleDelete(scope.$index,scope.row.name)">删除</el-button>
@@ -139,6 +140,9 @@
       password: '123456'
     },
     methods: {
+      encodeName(name) {
+        return encodeURIComponent(name);
+      },
       handleBlock(index, key) {
         console.log(key);
         if (confirm("确认加入黑名单吗?")) {
@@ -150,7 +154,7 @@
             credentials: 'include'
           };
 
-          fetch("./api/manage/block/" + key, requestOptions)
+          fetch("./api/manage/block/" + encodeURIComponent(key), requestOptions)
             .then(response => response.text())
             .then(result => {
               console.log(result);
@@ -173,7 +177,7 @@
             credentials: 'include'
           };
 
-          fetch("./api/manage/delete/" + key, requestOptions)
+          fetch("./api/manage/delete/" + encodeURIComponent(key), requestOptions)
             .then(response => response.text())
             .then(result => { console.log(result); this.tableData.remove(index); })
             .catch(error => { alert("An error occurred while synchronizing data with the server, please check the network connection"); console.log('error', error) });
@@ -192,7 +196,7 @@
             //include authorization credientials
             credentials: 'include'
           };
-          fetch("./api/manage/white/" + key, requestOptions)
+          fetch("./api/manage/white/" + encodeURIComponent(key), requestOptions)
             .then(response => response.text())
             .then(result => { console.log(result); this.tableData[index].metadata = result; })
             .catch(error => { alert("An error occurred while synchronizing data with the server, please check the network connection"); console.log('error', error) });
@@ -202,11 +206,37 @@
         }
 
       },
+      handleRename(index, key) {
+        this.$prompt('请输入新文件名（需保留原扩展名）', '重命名', {
+          confirmButtonText: '确定',
+          cancelButtonText: '取消',
+          inputValue: key,
+          inputValidator: value => value && value.trim() ? true : '文件名不能为空'
+        }).then(({ value }) => {
+          fetch("./api/manage/rename/" + encodeURIComponent(key), {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ newName: value })
+          })
+            .then(response => response.json().then(result => ({ ok: response.ok, result })))
+            .then(({ ok, result }) => {
+              if (!ok || !result.success) throw new Error(result.error || '重命名失败');
+              this.tableData[index].name = result.newName;
+              this.tableData[index].metadata = result.metadata;
+              this.$message.success('重命名成功');
+            })
+            .catch(error => {
+              this.$message.error(error.message || '重命名失败，请检查网络连接');
+              console.log('error', error);
+            });
+        }).catch(() => {});
+      },
       handleLogout() {
         window.location.href = "./api/manage/logout";
       },
       handleCopy(index, key) {
-        const text = `${document.location.origin}/file/${key}`;
+        const text = `${document.location.origin}/file/${encodeURIComponent(key)}`;
         if (navigator.clipboard) {
           // clipboard api 复制
           navigator.clipboard.writeText(text);

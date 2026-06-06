@@ -24,7 +24,12 @@ export async function onRequest(context) {
     //}
     //res.push(tmp)
   //}
-  const info = JSON.stringify(value.keys);
+  const keyNames = new Set(value.keys.map((item) => item.name));
+  const keys = value.keys.filter((item) => {
+    const metadata = item.metadata || {};
+    return !(metadata.hiddenAliasTarget && keyNames.has(metadata.hiddenAliasTarget));
+  });
+  const info = JSON.stringify(keys);
   return new Response(info);
 
 }
