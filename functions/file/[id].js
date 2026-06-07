@@ -41,7 +41,7 @@ export async function onRequest(context) {
     if (response.ok) {
         // Allow the admin page to directly view the image
         if (request.headers.get('Referer') === `${url.origin}/admin`) {
-            return response;
+            return await normalizeInlineFileResponse(response, effectiveName);
         }
 
         // Fetch KV metadata if available
@@ -61,7 +61,7 @@ export async function onRequest(context) {
 
                 // Handle based on ListType and Label
                 if (metadata.ListType === "White") {
-                    return response;
+                    return await normalizeInlineFileResponse(response, effectiveName);
                 } else if (metadata.ListType === "Block" || metadata.Label === "adult") {
                     const referer = request.headers.get('Referer');
                     const redirectUrl = referer ? "https://static-res.pages.dev/teleimage/img-block-compressed.png" : `${url.origin}/block-img.html`;
@@ -73,7 +73,7 @@ export async function onRequest(context) {
                     return Response.redirect(`${url.origin}/whitelist-on.html`, 302);
                 }
 
-                return response;
+                return await normalizeInlineFileResponse(response, effectiveName);
             } else {
                 // If metadata does not exist, initialize it in KV with default values
                 await env.img_url.put(params.id, "", {
@@ -107,8 +107,70 @@ export async function onRequest(context) {
         }
     }
 
-    return response;
+    return response.ok ? await normalizeInlineFileResponse(response, effectiveName) : response;
 
+}
+
+async function normalizeInlineFileResponse(response, fileName) {
+    const headers = new Headers(response.headers);
+    headers.delete("Content-Disposition");
+
+    const currentType = headers.get("Content-Type") || "";
+    if (!currentType.toLowerCase().startsWith("image/")) {
+        const detectedType = await detectImageContentType(response);
+        const fallbackType = contentTypeFromName(fileName);
+        const contentType = detectedType || fallbackType;
+        if (contentType) {
+            headers.set("Content-Type", contentType);
+        }
+    }
+
+    return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+    });
+}
+
+async function detectImageContentType(response) {
+    if (!response.body) return "";
+    try {
+        const clone = response.clone();
+        const reader = clone.body && clone.body.getReader ? clone.body.getReader() : null;
+        if (!reader) return "";
+        const result = await reader.read();
+        if (reader.cancel) await reader.cancel();
+        if (reader.releaseLock) reader.releaseLock();
+        const bytes = result && result.value ? result.value : new Uint8Array();
+        return contentTypeFromMagic(bytes);
+    } catch (error) {
+        console.warn("Unable to detect image content type:", error && error.message ? error.message : error);
+        return "";
+    }
+}
+
+function contentTypeFromMagic(bytes) {
+    if (!bytes || bytes.length < 4) return "";
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+    if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70 && bytes[8] === 0x61 && bytes[9] === 0x76 && bytes[10] === 0x69 && bytes[11] === 0x66) return "image/avif";
+    return "";
+}
+
+function contentTypeFromName(fileName) {
+    const extension = (fileName || "").split(".").pop().toLowerCase();
+    const types = {
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        png: "image/png",
+        gif: "image/gif",
+        webp: "image/webp",
+        avif: "image/avif",
+        svg: "image/svg+xml",
+    };
+    return types[extension] || "";
 }
 
 async function resolveImage(env, id) {
